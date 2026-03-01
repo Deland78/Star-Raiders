@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import {
+    spawnEnemiesForSector,
+    sectorEnemyCount,
+    combatTick,
+    findTargetLock,
+    computeHomingDirection,
+    ENEMY_TYPES,
+} from './game/combat.js';
 
 // ============================================================
 // CONSTANTS
@@ -18,6 +26,8 @@ const WARP_ENERGY_PER_SECTOR = 100;
 const WARP_DURATION = 2.5;
 const WARP_SPEED = 50000;
 const ZYLON_MOVE_INTERVAL = 25; // seconds between Zylon movements
+const TARGETING_CONE = 0.3; // half-angle in radians for target lock
+const HOMING_STRENGTH = 0.08; // how aggressively torpedoes home
 
 // ============================================================
 // GAME STATE
@@ -36,6 +46,7 @@ const state = {
     pointerLocked: false,
     gameOver: false,
     damage: { P: false, E: false, S: false, C: false, L: false, R: false },
+    score: 0,
     // Chart & Warp
     chartOpen: false,
     warping: false,
@@ -159,6 +170,57 @@ function checkStarbases() {
             }
         }
     }
+}
+
+// ============================================================
+// COMBAT STATE
+// ============================================================
+const combat = {
+    enemies: [],       // plain objects from combat.js
+    enemyMeshes: [],   // Three.js meshes (parallel to enemies[])
+    enemyShots: [],    // plain objects {x,y,z,vx,vy,vz,life}
+    shotMeshes: [],    // Three.js meshes (parallel to enemyShots[])
+    lockedTarget: null, // index into enemies[] or null
+};
+
+// Enemy mesh geometries (wireframe retro aesthetic)
+const enemyGeometries = {
+    fighter: new THREE.ConeGeometry(8, 20, 6),
+    cruiser: new THREE.CylinderGeometry(5, 14, 28, 6),
+    basestar: new THREE.OctahedronGeometry(22),
+};
+const enemyMaterials = {
+    fighter: new THREE.MeshBasicMaterial({ color: 0xff3333, wireframe: true }),
+    cruiser: new THREE.MeshBasicMaterial({ color: 0xff8800, wireframe: true }),
+    basestar: new THREE.MeshBasicMaterial({ color: 0xff00ff, wireframe: true }),
+};
+const shotGeom = new THREE.SphereGeometry(1.5, 4, 4);
+const shotMat = new THREE.MeshBasicMaterial({ color: 0xff4444 });
+
+function spawnCombatEnemies(zylonCount) {
+    clearCombatState();
+    if (zylonCount <= 0) return;
+
+    combat.enemies = spawnEnemiesForSector(zylonCount);
+    for (const e of combat.enemies) {
+        const mesh = new THREE.Mesh(
+            enemyGeometries[e.type],
+            enemyMaterials[e.type],
+        );
+        mesh.position.set(e.x, e.y, e.z);
+        scene.add(mesh);
+        combat.enemyMeshes.push(mesh);
+    }
+}
+
+function clearCombatState() {
+    for (const m of combat.enemyMeshes) scene.remove(m);
+    for (const m of combat.shotMeshes) scene.remove(m);
+    combat.enemies.length = 0;
+    combat.enemyMeshes.length = 0;
+    combat.enemyShots.length = 0;
+    combat.shotMeshes.length = 0;
+    combat.lockedTarget = null;
 }
 
 // ============================================================
@@ -475,6 +537,7 @@ function startHyperwarp() {
     state.energy -= cost;
     closeChart();
     clearTorpedoes();
+    clearCombatState();
 
     // Begin warp
     state.warping = true;
@@ -513,10 +576,11 @@ function completeHyperwarp() {
     state.speedLevel = 0;
     speedEl.textContent = '0';
 
-    // Report sector contents
+    // Report sector contents and spawn enemies
     const sector = getSector(galaxy.playerX, galaxy.playerY);
     if (sector.zylons > 0) {
         showMessage(`RED ALERT: ${sector.zylons} ZYLON${sector.zylons > 1 ? 'S' : ''} DETECTED`, 5000);
+        spawnCombatEnemies(sector.zylons);
     } else if (sector.starbase) {
         showMessage('STARBASE IN SECTOR', 4000);
     } else {
@@ -630,6 +694,7 @@ const _starPos = new THREE.Vector3();
 const _cameraInverse = new THREE.Matrix4();
 const _yAxis = new THREE.Vector3(0, 1, 0);
 const _xAxis = new THREE.Vector3(1, 0, 0);
+const _combatFwd = new THREE.Vector3();
 _qAft.setFromAxisAngle(_yAxis, Math.PI);
 
 // ============================================================
@@ -720,6 +785,141 @@ function animate(now) {
 
     // --- Update torpedoes ---
     updateTorpedoes(delta);
+
+    // --- Combat ---
+    if (combat.enemies.length > 0 && !state.warping) {
+        // Targeting computer — reuse _forward which was already set above
+        _combatFwd.set(0, 0, -1).applyQuaternion(_qShip);
+
+        if (state.computer && !state.damage.C) {
+            combat.lockedTarget = findTargetLock(
+                combat.enemies,
+                { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+                { x: _combatFwd.x, y: _combatFwd.y, z: _combatFwd.z },
+                TARGETING_CONE,
+            );
+
+            // Apply homing to active torpedoes if we have a lock
+            if (combat.lockedTarget !== null) {
+                const target = combat.enemies[combat.lockedTarget];
+                for (const t of torpedoes) {
+                    const homingDir = computeHomingDirection(
+                        { x: t.position.x, y: t.position.y, z: t.position.z },
+                        { x: t.userData.velocity.x, y: t.userData.velocity.y, z: t.userData.velocity.z },
+                        { x: target.x, y: target.y, z: target.z },
+                        HOMING_STRENGTH,
+                    );
+                    const speed = t.userData.velocity.length();
+                    t.userData.velocity.set(homingDir.x * speed, homingDir.y * speed, homingDir.z * speed);
+                }
+            }
+        } else {
+            combat.lockedTarget = null;
+        }
+
+        // Update reticle color for lock status
+        if (reticle) {
+            const circles = reticle.querySelectorAll('circle');
+            const lines = reticle.querySelectorAll('line');
+            const lockColor = combat.lockedTarget !== null ? '#f00' : '#0f0';
+            circles.forEach(c => { c.setAttribute('stroke', lockColor); c.setAttribute('fill', c.getAttribute('r') === '1.5' ? lockColor : 'none'); });
+            lines.forEach(l => l.setAttribute('stroke', lockColor));
+        }
+
+        // Bridge torpedo data to plain objects for combat system
+        const torpPlain = torpedoes.map(t => ({
+            x: t.position.x, y: t.position.y, z: t.position.z,
+            vx: t.userData.velocity.x, vy: t.userData.velocity.y, vz: t.userData.velocity.z,
+        }));
+
+        const events = combatTick({
+            enemies: combat.enemies,
+            torpedoes: torpPlain,
+            enemyShots: combat.enemyShots,
+            playerState: state,
+            playerPos: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+            delta,
+        });
+
+        // Process hits — remove hit torpedoes (in reverse order to preserve indices)
+        const hitTorpIndices = events.hits.map(h => h.torpedoIndex).sort((a, b) => b - a);
+        for (const ti of hitTorpIndices) {
+            if (ti < torpedoes.length) {
+                scene.remove(torpedoes[ti]);
+                torpedoes.splice(ti, 1);
+            }
+        }
+
+        // Process kills — hide dead enemy meshes and show message
+        for (const kill of events.kills) {
+            const mesh = combat.enemyMeshes[kill.enemyIndex];
+            if (mesh) scene.remove(mesh);
+            state.score += kill.points;
+            showMessage(`${kill.type.toUpperCase()} DESTROYED +${kill.points}`);
+        }
+
+        // Sync enemy positions to meshes
+        for (let i = 0; i < combat.enemies.length; i++) {
+            const e = combat.enemies[i];
+            const m = combat.enemyMeshes[i];
+            if (m && e.hp > 0) {
+                m.position.set(e.x, e.y, e.z);
+                // Rotate enemies to face player
+                m.lookAt(camera.position);
+            }
+        }
+
+        // Sync enemy shot meshes
+        // Add new shot meshes
+        for (const shot of events.shotsCreated) {
+            const mesh = new THREE.Mesh(shotGeom, shotMat);
+            mesh.position.set(shot.x, shot.y, shot.z);
+            scene.add(mesh);
+            combat.shotMeshes.push(mesh);
+        }
+        // Update existing shot mesh positions (shots and meshes may get out of sync from removals)
+        // Rebuild shot meshes to match combat.enemyShots
+        while (combat.shotMeshes.length > combat.enemyShots.length) {
+            scene.remove(combat.shotMeshes.pop());
+        }
+        for (let i = 0; i < combat.enemyShots.length; i++) {
+            const shot = combat.enemyShots[i];
+            if (i < combat.shotMeshes.length) {
+                combat.shotMeshes[i].position.set(shot.x, shot.y, shot.z);
+            } else {
+                const mesh = new THREE.Mesh(shotGeom, shotMat);
+                mesh.position.set(shot.x, shot.y, shot.z);
+                scene.add(mesh);
+                combat.shotMeshes.push(mesh);
+            }
+        }
+
+        // Process player hit
+        if (events.playerHit) {
+            updateDamageDisplay();
+            if (events.playerHit.shieldsAbsorbed) {
+                showMessage(`SHIELDS HIT -${Math.floor(events.playerHit.energyLost)} ENERGY`);
+            }
+            if (events.playerHit.systemDamaged) {
+                const sysNames = { P: 'PHOTONS', E: 'ENGINES', S: 'SHIELDS', C: 'COMPUTER', L: 'LONG-RANGE SCAN', R: 'SUB-SPACE RADIO' };
+                showMessage(`${sysNames[events.playerHit.systemDamaged]} DAMAGED!`);
+            }
+        }
+
+        // Sector cleared
+        if (events.sectorClear) {
+            const sector = getSector(galaxy.playerX, galaxy.playerY);
+            sector.zylons = 0;
+            countZylons();
+            showMessage('SECTOR CLEAR - ALL ZYLONS DESTROYED', 5000);
+
+            // Check win condition
+            if (galaxy.totalZylons === 0) {
+                state.gameOver = true;
+                showMessage(`MISSION COMPLETE! SCORE: ${state.score}`, 999999);
+            }
+        }
+    }
 
     // --- Star wrapping ---
     const positions = starfield.geometry.attributes.position.array;
