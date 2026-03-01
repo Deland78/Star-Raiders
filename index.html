@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Star Raiders</title>
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <!-- Warp overlay (above canvas, below UI) -->
+    <div id="warp-overlay" class="hidden"></div>
+
+    <div id="ui-container">
+        <div id="view-indicator">FORE VIEW</div>
+
+        <svg id="targeting-reticle" width="80" height="80" viewBox="0 0 80 80">
+            <circle cx="40" cy="40" r="1.5" fill="#0f0"/>
+            <circle cx="40" cy="40" r="12" stroke="#0f0" fill="none" stroke-width="1" opacity="0.5"/>
+            <line x1="40" y1="0" x2="40" y2="24" stroke="#0f0" stroke-width="1" opacity="0.4"/>
+            <line x1="40" y1="56" x2="40" y2="80" stroke="#0f0" stroke-width="1" opacity="0.4"/>
+            <line x1="0" y1="40" x2="24" y2="40" stroke="#0f0" stroke-width="1" opacity="0.4"/>
+            <line x1="56" y1="40" x2="80" y2="40" stroke="#0f0" stroke-width="1" opacity="0.4"/>
+        </svg>
+
+        <div id="hud-bottom">
+            <div id="status-panel">
+                <div>SECTOR <span id="sector-display">8,4</span></div>
+                <div>SPEED <span id="speed-display">0</span></div>
+                <div>ENERGY <span id="energy-display">9999</span></div>
+                <div>SHIELDS <span id="shield-display" class="off">OFF</span></div>
+                <div>COMPUTER <span id="computer-display" class="off">OFF</span></div>
+            </div>
+            <div id="damage-panel">
+                <span id="dmg-P" class="dmg-ok">P</span>
+                <span id="dmg-E" class="dmg-ok">E</span>
+                <span id="dmg-S" class="dmg-ok">S</span>
+                <span id="dmg-C" class="dmg-ok">C</span>
+                <span id="dmg-L" class="dmg-ok">L</span>
+                <span id="dmg-R" class="dmg-ok">R</span>
+            </div>
+            <div id="message-console"></div>
+        </div>
+
+        <div id="click-prompt">
+            <div class="prompt-title">STAR RAIDERS</div>
+            <div class="prompt-sub">Click to engage</div>
+        </div>
+    </div>
+
+    <!-- Galactic Chart Overlay -->
+    <div id="galactic-chart" class="hidden">
+        <div id="chart-header">GALACTIC CHART</div>
+        <div id="chart-grid"></div>
+        <div id="chart-footer">
+            <span id="chart-target">TARGET: 8,4</span>
+            <span id="chart-cost">WARP COST: 0</span>
+            <span id="chart-zylons">ZYLONS: 0</span>
+            <span class="chart-controls">ARROWS: Move &bull; H: Warp &bull; G: Close</span>
+        </div>
+    </div>
+
+    <script type="module" src="./main.js"></script>
+</body>
+</html>
