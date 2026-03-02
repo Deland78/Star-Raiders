@@ -44,6 +44,29 @@ canvas {
     letter-spacing: 0.2em;
 }
 
+/* === Demo Indicator === */
+
+#demo-indicator {
+    position: absolute;
+    top: 50px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 1rem;
+    color: #fa0;
+    text-shadow: 0 0 8px #fa0;
+    letter-spacing: 0.2em;
+    animation: demo-pulse 1.5s ease-in-out infinite;
+}
+
+#demo-indicator.hidden {
+    display: none;
+}
+
+@keyframes demo-pulse {
+    0%, 100% { opacity: 0.5; }
+    50% { opacity: 1; }
+}
+
 /* === Targeting Reticle === */
 
 #targeting-reticle {
@@ -147,9 +170,9 @@ canvas {
     text-shadow: 0 0 6px #0af !important;
 }
 
-/* === Click-to-start Prompt === */
+/* === Title Screen === */
 
-#click-prompt {
+#title-screen {
     position: absolute;
     top: 50%;
     left: 50%;
@@ -157,23 +180,79 @@ canvas {
     text-align: center;
     z-index: 20;
     pointer-events: auto;
-    cursor: pointer;
+    cursor: default;
 }
 
-.prompt-title {
-    font-size: 3rem;
+#title-screen.hidden {
+    display: none;
+}
+
+.title-name {
+    font-size: 3.5rem;
     color: #0f0;
     text-shadow: 0 0 15px #0f0, 0 0 30px #0a0;
-    letter-spacing: 0.3em;
-    margin-bottom: 20px;
+    letter-spacing: 0.4em;
+    margin-bottom: 10px;
 }
 
-.prompt-sub {
-    font-size: 1.2rem;
+.title-sub {
+    font-size: 1rem;
     color: #0f0;
-    text-shadow: 0 0 8px #0f0;
-    letter-spacing: 0.15em;
-    animation: pulse 2s ease-in-out infinite;
+    text-shadow: 0 0 6px #0f0;
+    letter-spacing: 0.2em;
+    margin-bottom: 30px;
+    opacity: 0.7;
+}
+
+.title-buttons {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 30px;
+}
+
+.diff-btn {
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 1.2rem;
+    font-weight: bold;
+    letter-spacing: 0.2em;
+    color: #0f0;
+    background: rgba(0, 40, 0, 0.6);
+    border: 1px solid rgba(0, 255, 0, 0.4);
+    padding: 10px 40px;
+    cursor: pointer;
+    width: 260px;
+    text-shadow: 0 0 5px #0f0;
+    transition: all 0.15s;
+}
+
+.diff-btn:hover {
+    background: rgba(0, 100, 0, 0.6);
+    border-color: #0f0;
+    box-shadow: 0 0 15px rgba(0, 255, 0, 0.3);
+    text-shadow: 0 0 10px #0f0;
+}
+
+.demo-btn {
+    color: #fa0;
+    background: rgba(40, 30, 0, 0.6);
+    border: 1px solid rgba(255, 170, 0, 0.4);
+    text-shadow: 0 0 5px #fa0;
+    margin-top: 8px;
+}
+
+.demo-btn:hover {
+    background: rgba(100, 70, 0, 0.6);
+    border-color: #fa0;
+    box-shadow: 0 0 15px rgba(255, 170, 0, 0.3);
+    text-shadow: 0 0 10px #fa0;
+}
+
+.title-controls {
+    font-size: 0.8rem;
+    color: #555;
+    letter-spacing: 0.1em;
 }
 
 @keyframes pulse {
@@ -333,5 +412,46 @@ canvas {
 
 @keyframes warp-flash-anim {
     0% { opacity: 1; }
+    100% { opacity: 0; }
+}
+
+/* ==========================================================
+   HIT FLASH OVERLAY
+   ========================================================== */
+
+#hit-flash {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 4;
+    pointer-events: none;
+    opacity: 0;
+}
+
+#hit-flash.shield-hit {
+    background: rgba(0, 100, 255, 0.3);
+    animation: hit-flash-anim 0.2s ease-out forwards;
+}
+
+#hit-flash.hull-hit {
+    background: rgba(255, 50, 0, 0.4);
+    animation: hit-flash-anim 0.3s ease-out forwards;
+}
+
+#hit-flash.destroyed-flash {
+    background: rgba(255, 255, 255, 0.6);
+    animation: destroyed-flash-anim 1.0s ease-out forwards;
+}
+
+@keyframes hit-flash-anim {
+    0% { opacity: 1; }
+    100% { opacity: 0; }
+}
+
+@keyframes destroyed-flash-anim {
+    0% { opacity: 1; }
+    30% { opacity: 0.8; }
     100% { opacity: 0; }
 }

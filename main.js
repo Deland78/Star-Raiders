@@ -7,6 +7,13 @@ import {
     computeHomingDirection,
     ENEMY_TYPES,
 } from './game/combat.js';
+import {
+    initAudio, playTorpedoFire, playExplosion, playShieldHit,
+    playPlayerHit, playPlayerDestroyed, playHyperwarpStart,
+    playHyperwarpEnd, playWarning, playTargetLock, playDock,
+    playSectorClear, updateEngineHum, stopEngineHum,
+} from './game/audio.js';
+import { DemoController, buildDemoTimeline } from './game/demo.js';
 
 // ============================================================
 // CONSTANTS
@@ -28,6 +35,19 @@ const WARP_SPEED = 50000;
 const ZYLON_MOVE_INTERVAL = 25; // seconds between Zylon movements
 const TARGETING_CONE = 0.3; // half-angle in radians for target lock
 const HOMING_STRENGTH = 0.08; // how aggressively torpedoes home
+
+// ============================================================
+// DIFFICULTY SETTINGS
+// ============================================================
+const DIFFICULTIES = {
+    novice:    { label: 'NOVICE',    enemySpeedMul: 0.6, enemyFireMul: 0.5, energyDrainMul: 0.7, damageMul: 0.5, zylonGroups: [15, 20] },
+    pilot:     { label: 'PILOT',     enemySpeedMul: 0.8, enemyFireMul: 0.8, energyDrainMul: 0.85, damageMul: 0.8, zylonGroups: [18, 25] },
+    warrior:   { label: 'WARRIOR',   enemySpeedMul: 1.0, enemyFireMul: 1.0, energyDrainMul: 1.0, damageMul: 1.0, zylonGroups: [20, 30] },
+    commander: { label: 'COMMANDER', enemySpeedMul: 1.3, enemyFireMul: 1.4, energyDrainMul: 1.3, damageMul: 1.5, zylonGroups: [25, 35] },
+};
+let difficulty = DIFFICULTIES.pilot; // default, set by menu
+let demoActive = false;
+let demoController = null;
 
 // ============================================================
 // GAME STATE
@@ -93,8 +113,9 @@ function initGalaxy() {
         }
     }
 
-    // Place 20-30 Zylon groups (each group = 1-3 ships)
-    const groupCount = 20 + Math.floor(Math.random() * 11);
+    // Place Zylon groups based on difficulty (each group = 1-3 ships)
+    const [minGroups, maxGroups] = difficulty.zylonGroups;
+    const groupCount = minGroups + Math.floor(Math.random() * (maxGroups - minGroups + 1));
     for (let i = 0; i < groupCount; i++) {
         let idx;
         do {
@@ -168,6 +189,12 @@ function checkStarbases() {
             if (!state.damage.R) {
                 showMessage('STARBASE DESTROYED!', 5000);
             }
+            // Check if all starbases gone
+            const basesLeft = galaxy.sectors.filter(sec => sec.starbase).length;
+            if (basesLeft === 0 && !state.gameOver) {
+                state.gameOver = true;
+                showMessage('ALL STARBASES DESTROYED - MISSION FAILED', 999999);
+            }
         }
     }
 }
@@ -202,6 +229,12 @@ function spawnCombatEnemies(zylonCount) {
     if (zylonCount <= 0) return;
 
     combat.enemies = spawnEnemiesForSector(zylonCount);
+    // Apply difficulty scaling to spawned enemies
+    for (const e of combat.enemies) {
+        e.speed *= difficulty.enemySpeedMul;
+        e.fireRate /= difficulty.enemyFireMul; // faster fire = lower cooldown
+        e.fireCooldown = e.fireRate * 0.5;
+    }
     for (const e of combat.enemies) {
         const mesh = new THREE.Mesh(
             enemyGeometries[e.type],
@@ -211,16 +244,6 @@ function spawnCombatEnemies(zylonCount) {
         scene.add(mesh);
         combat.enemyMeshes.push(mesh);
     }
-}
-
-function clearCombatState() {
-    for (const m of combat.enemyMeshes) scene.remove(m);
-    for (const m of combat.shotMeshes) scene.remove(m);
-    combat.enemies.length = 0;
-    combat.enemyMeshes.length = 0;
-    combat.enemyShots.length = 0;
-    combat.shotMeshes.length = 0;
-    combat.lockedTarget = null;
 }
 
 // ============================================================
@@ -233,7 +256,7 @@ const shieldEl = $('shield-display');
 const computerEl = $('computer-display');
 const viewEl = $('view-indicator');
 const messageEl = $('message-console');
-const clickPrompt = $('click-prompt');
+const titleScreen = $('title-screen');
 const reticle = $('targeting-reticle');
 const sectorEl = $('sector-display');
 const chartEl = $('galactic-chart');
@@ -242,6 +265,153 @@ const chartTarget = $('chart-target');
 const chartCost = $('chart-cost');
 const chartZylons = $('chart-zylons');
 const warpOverlay = $('warp-overlay');
+const demoIndicator = $('demo-indicator');
+
+// ============================================================
+// VISUAL EFFECTS
+// ============================================================
+const hitFlash = $('hit-flash');
+const explosions = []; // {particles: [mesh], life: number}
+
+function flashScreen(type) {
+    if (!hitFlash) return;
+    hitFlash.className = '';
+    // Force reflow to restart animation
+    void hitFlash.offsetWidth;
+    hitFlash.className = type;
+}
+
+function spawnExplosion(x, y, z) {
+    const particles = [];
+    const count = 12;
+    for (let i = 0; i < count; i++) {
+        const mesh = new THREE.Mesh(
+            new THREE.SphereGeometry(1, 4, 4),
+            new THREE.MeshBasicMaterial({ color: 0xffaa00 }),
+        );
+        mesh.position.set(x, y, z);
+        mesh.userData = {
+            vx: (Math.random() - 0.5) * 200,
+            vy: (Math.random() - 0.5) * 200,
+            vz: (Math.random() - 0.5) * 200,
+        };
+        scene.add(mesh);
+        particles.push(mesh);
+    }
+    explosions.push({ particles, life: 0.6 });
+}
+
+function updateExplosions(delta) {
+    for (let i = explosions.length - 1; i >= 0; i--) {
+        const exp = explosions[i];
+        exp.life -= delta;
+        if (exp.life <= 0) {
+            for (const p of exp.particles) scene.remove(p);
+            explosions.splice(i, 1);
+            continue;
+        }
+        const fade = exp.life / 0.6;
+        for (const p of exp.particles) {
+            p.position.x += p.userData.vx * delta;
+            p.position.y += p.userData.vy * delta;
+            p.position.z += p.userData.vz * delta;
+            p.scale.setScalar(fade * 2);
+        }
+    }
+}
+
+function clearCombatState() {
+    for (const m of combat.enemyMeshes) scene.remove(m);
+    for (const m of combat.shotMeshes) scene.remove(m);
+    for (const exp of explosions) {
+        for (const p of exp.particles) scene.remove(p);
+    }
+    explosions.length = 0;
+    combat.enemies.length = 0;
+    combat.enemyMeshes.length = 0;
+    combat.enemyShots.length = 0;
+    combat.shotMeshes.length = 0;
+    combat.lockedTarget = null;
+}
+
+// ============================================================
+// STARBASE
+// ============================================================
+let starbaseMesh = null;
+let docking = false;
+const DOCK_DISTANCE = 80;
+const STARBASE_POS = { x: 0, y: 0, z: -400 }; // fixed position in sector
+
+function createStarbaseMesh() {
+    const group = new THREE.Group();
+    // Central sphere
+    const core = new THREE.Mesh(
+        new THREE.SphereGeometry(15, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0x4488ff, wireframe: true }),
+    );
+    group.add(core);
+    // Ring
+    const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(30, 3, 8, 16),
+        new THREE.MeshBasicMaterial({ color: 0x44ccff, wireframe: true }),
+    );
+    ring.rotation.x = Math.PI / 2;
+    group.add(ring);
+    // Pylons
+    for (const side of [-1, 1]) {
+        const pylon = new THREE.Mesh(
+            new THREE.CylinderGeometry(2, 2, 40, 4),
+            new THREE.MeshBasicMaterial({ color: 0x4488ff, wireframe: true }),
+        );
+        pylon.position.set(side * 25, 0, 0);
+        pylon.rotation.z = Math.PI / 2;
+        group.add(pylon);
+    }
+    return group;
+}
+
+function spawnStarbase() {
+    removeStarbase();
+    starbaseMesh = createStarbaseMesh();
+    starbaseMesh.position.set(STARBASE_POS.x, STARBASE_POS.y, STARBASE_POS.z);
+    scene.add(starbaseMesh);
+}
+
+function removeStarbase() {
+    if (starbaseMesh) {
+        scene.remove(starbaseMesh);
+        starbaseMesh = null;
+    }
+    docking = false;
+}
+
+function checkDocking(delta) {
+    if (!starbaseMesh || docking || state.warping || state.gameOver) return;
+    const dx = camera.position.x - starbaseMesh.position.x;
+    const dy = camera.position.y - starbaseMesh.position.y;
+    const dz = camera.position.z - starbaseMesh.position.z;
+    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+    if (dist < DOCK_DISTANCE) {
+        docking = true;
+        state.speed = 0;
+        state.speedLevel = 0;
+        speedEl.textContent = '0';
+        stopEngineHum();
+        showMessage('DOCKING...', 2000);
+        playDock();
+        setTimeout(() => {
+            if (!state.gameOver && gameStarted) {
+                state.energy = MAX_ENERGY;
+                state.damage = { P: false, E: false, S: false, C: false, L: false, R: false };
+                updateDamageDisplay();
+                updateEnergyDisplay();
+                showMessage('DOCKED - REPAIRED AND REFUELED', 4000);
+            }
+            docking = false;
+        }, 2000);
+    }
+}
 
 // ============================================================
 // THREE.JS SETUP
@@ -266,28 +436,20 @@ function requestPointerLock() {
 }
 
 renderer.domElement.addEventListener('click', () => {
-    if (!state.pointerLocked && !state.chartOpen) {
+    if (!state.pointerLocked && !state.chartOpen && !titleScreen.style.display !== 'none') {
         requestPointerLock();
     }
 });
 
-if (clickPrompt) {
-    clickPrompt.addEventListener('click', () => {
-        requestPointerLock();
-    });
-}
-
 document.addEventListener('pointerlockchange', () => {
     state.pointerLocked = document.pointerLockElement === renderer.domElement;
-    if (clickPrompt) {
-        clickPrompt.style.display = state.pointerLocked ? 'none' : 'block';
-    }
-    if (reticle) {
+    if (reticle && !demoActive) {
         reticle.style.display = (state.pointerLocked && !state.chartOpen) ? 'block' : 'none';
     }
 });
 
 document.addEventListener('mousemove', (e) => {
+    if (demoActive) return;
     if (!state.pointerLocked || state.paused || state.gameOver || state.chartOpen || state.warping) return;
     state.yaw -= e.movementX * 0.002;
     state.pitch -= e.movementY * 0.002;
@@ -295,6 +457,7 @@ document.addEventListener('mousemove', (e) => {
 });
 
 document.addEventListener('mousedown', (e) => {
+    if (demoActive) { stopDemo(); return; }
     if (state.pointerLocked && e.button === 0 && !state.chartOpen && !state.warping) {
         fireTorpedo();
     }
@@ -369,6 +532,7 @@ function fireTorpedo() {
 
     state.torpedoCooldown = TORPEDO_COOLDOWN;
     state.energy -= ENERGY_TORPEDO_COST;
+    playTorpedoFire();
 
     const dir = new THREE.Vector3(0, 0, -state.view);
     dir.applyQuaternion(_qShip);
@@ -538,6 +702,7 @@ function startHyperwarp() {
     closeChart();
     clearTorpedoes();
     clearCombatState();
+    removeStarbase();
 
     // Begin warp
     state.warping = true;
@@ -548,17 +713,22 @@ function startHyperwarp() {
     warpOverlay.classList.remove('hidden', 'warp-flash');
     warpOverlay.classList.add('warp-active');
     showMessage('HYPERSPACE', 999999);
+    playHyperwarpStart();
+    stopEngineHum();
 }
 
 function completeHyperwarp() {
     state.warping = false;
+    playHyperwarpEnd();
 
     // Flash effect
     warpOverlay.classList.remove('warp-active');
     warpOverlay.classList.add('warp-flash');
     setTimeout(() => {
-        warpOverlay.classList.add('hidden');
-        warpOverlay.classList.remove('warp-flash');
+        if (!state.warping) {
+            warpOverlay.classList.add('hidden');
+            warpOverlay.classList.remove('warp-flash');
+        }
     }, 400);
 
     // Update position
@@ -576,13 +746,16 @@ function completeHyperwarp() {
     state.speedLevel = 0;
     speedEl.textContent = '0';
 
-    // Report sector contents and spawn enemies
+    // Report sector contents and spawn enemies/starbase
     const sector = getSector(galaxy.playerX, galaxy.playerY);
+    if (sector.starbase) {
+        spawnStarbase();
+    }
     if (sector.zylons > 0) {
         showMessage(`RED ALERT: ${sector.zylons} ZYLON${sector.zylons > 1 ? 'S' : ''} DETECTED`, 5000);
         spawnCombatEnemies(sector.zylons);
     } else if (sector.starbase) {
-        showMessage('STARBASE IN SECTOR', 4000);
+        showMessage('STARBASE IN SECTOR - APPROACH TO DOCK', 4000);
     } else {
         showMessage('SECTOR CLEAR', 3000);
     }
@@ -592,6 +765,7 @@ function completeHyperwarp() {
 // KEYBOARD INPUT
 // ============================================================
 document.addEventListener('keydown', (e) => {
+    if (demoActive) { stopDemo(); return; }
     if (state.gameOver) return;
 
     // --- Chart-specific controls ---
@@ -628,6 +802,7 @@ document.addEventListener('keydown', (e) => {
         }
         state.speed = (state.speedLevel / 9) * MAX_SPEED;
         speedEl.textContent = state.speedLevel;
+        updateEngineHum(state.speedLevel);
     }
 
     switch (e.key.toLowerCase()) {
@@ -709,10 +884,16 @@ function animate(now) {
     const delta = Math.min((now - lastTime) / 1000, 0.1);
     lastTime = now;
 
-    // Skip updates when paused or game over (still render)
-    if (state.paused || state.gameOver) {
+    // Skip updates before game starts or when paused/game over (still render)
+    if (!gameStarted || state.paused || (state.gameOver && !demoActive)) {
         renderer.render(scene, camera);
         return;
+    }
+
+    // Demo controller update — catch gameOver during demo
+    if (demoActive) {
+        if (state.gameOver) { stopDemo(); return; }
+        if (demoController) demoController.update(delta);
     }
 
     // Skip rendering while chart is open
@@ -728,7 +909,7 @@ function animate(now) {
         let drain = ENERGY_BASE_DRAIN;
         drain += (state.speedLevel / 9) * ENERGY_MOVE_DRAIN;
         if (state.shields) drain += ENERGY_SHIELD_DRAIN;
-        state.energy -= drain * delta;
+        state.energy -= drain * delta * difficulty.energyDrainMul;
     }
 
     if (state.energy <= 0) {
@@ -741,6 +922,7 @@ function animate(now) {
     if (energyWarningTimer <= 0 && state.energy < 2000 && state.energy > 0 && !state.warping) {
         if (state.energy < 1000) showMessage('WARNING: ENERGY CRITICAL');
         else showMessage('CAUTION: LOW ENERGY');
+        playWarning();
         energyWarningTimer = 5;
     }
 
@@ -785,6 +967,14 @@ function animate(now) {
 
     // --- Update torpedoes ---
     updateTorpedoes(delta);
+
+    // --- Starbase docking ---
+    checkDocking(delta);
+
+    // --- Starbase rotation ---
+    if (starbaseMesh) {
+        starbaseMesh.rotation.y += delta * 0.3;
+    }
 
     // --- Combat ---
     if (combat.enemies.length > 0 && !state.warping) {
@@ -856,6 +1046,9 @@ function animate(now) {
             if (mesh) scene.remove(mesh);
             state.score += kill.points;
             showMessage(`${kill.type.toUpperCase()} DESTROYED +${kill.points}`);
+            playExplosion();
+            const e = combat.enemies[kill.enemyIndex];
+            spawnExplosion(e.x, e.y, e.z);
         }
 
         // Sync enemy positions to meshes
@@ -896,13 +1089,23 @@ function animate(now) {
 
         // Process player hit
         if (events.playerHit) {
-            updateDamageDisplay();
-            if (events.playerHit.shieldsAbsorbed) {
-                showMessage(`SHIELDS HIT -${Math.floor(events.playerHit.energyLost)} ENERGY`);
-            }
-            if (events.playerHit.systemDamaged) {
-                const sysNames = { P: 'PHOTONS', E: 'ENGINES', S: 'SHIELDS', C: 'COMPUTER', L: 'LONG-RANGE SCAN', R: 'SUB-SPACE RADIO' };
-                showMessage(`${sysNames[events.playerHit.systemDamaged]} DAMAGED!`);
+            if (events.playerHit.destroyed) {
+                state.gameOver = true;
+                showMessage('SHIP DESTROYED - MISSION FAILED', 999999);
+                playPlayerDestroyed();
+                stopEngineHum();
+                flashScreen('destroyed-flash');
+            } else {
+                updateDamageDisplay();
+                if (events.playerHit.shieldsAbsorbed) {
+                    showMessage(`SHIELDS HIT -${Math.floor(events.playerHit.energyLost)} ENERGY`);
+                    playShieldHit();
+                    flashScreen('shield-hit');
+                }
+                if (events.playerHit.systemDamaged) {
+                    const sysNames = { P: 'PHOTONS', E: 'ENGINES', S: 'SHIELDS', C: 'COMPUTER', L: 'LONG-RANGE SCAN', R: 'SUB-SPACE RADIO' };
+                    showMessage(`${sysNames[events.playerHit.systemDamaged]} DAMAGED!`);
+                }
             }
         }
 
@@ -912,6 +1115,7 @@ function animate(now) {
             sector.zylons = 0;
             countZylons();
             showMessage('SECTOR CLEAR - ALL ZYLONS DESTROYED', 5000);
+            playSectorClear();
 
             // Check win condition
             if (galaxy.totalZylons === 0) {
@@ -920,6 +1124,9 @@ function animate(now) {
             }
         }
     }
+
+    // --- Explosions ---
+    updateExplosions(delta);
 
     // --- Star wrapping ---
     const positions = starfield.geometry.attributes.position.array;
@@ -951,11 +1158,203 @@ function animate(now) {
 }
 
 // ============================================================
+// GAME START
+// ============================================================
+let gameStarted = false;
+
+function startGame(diffKey, { requestLock = true } = {}) {
+    difficulty = DIFFICULTIES[diffKey];
+    gameStarted = true;
+    initAudio();
+
+    // Reset state
+    state.speed = 0;
+    state.speedLevel = 0;
+    state.energy = MAX_ENERGY;
+    state.shields = false;
+    state.view = 1;
+    state.computer = false;
+    state.paused = false;
+    state.pitch = 0;
+    state.yaw = 0;
+    state.torpedoCooldown = 0;
+    state.gameOver = false;
+    state.damage = { P: false, E: false, S: false, C: false, L: false, R: false };
+    state.score = 0;
+    state.chartOpen = false;
+    state.warping = false;
+    state.warpTime = 0;
+    state.warpTarget = null;
+
+    camera.position.set(0, 0, 0);
+    clearTorpedoes();
+    clearCombatState();
+    removeStarbase();
+
+    // Init galaxy with difficulty settings
+    initGalaxy();
+    updateDamageDisplay();
+    updateSectorDisplay();
+    updateEnergyDisplay();
+    speedEl.textContent = '0';
+    shieldEl.textContent = 'OFF';
+    shieldEl.className = 'off';
+    computerEl.textContent = 'OFF';
+    computerEl.className = 'off';
+    viewEl.textContent = 'FORE VIEW';
+
+    // Hide title, request pointer lock
+    titleScreen.classList.add('hidden');
+    if (requestLock) {
+        showMessage(`${difficulty.label} MISSION - PRESS G FOR GALACTIC CHART`, 6000);
+        requestPointerLock();
+    }
+}
+
+// --- Demo Mode ---
+
+function startDemo() {
+    initAudio();
+    startGame('pilot', { requestLock: false });
+    demoActive = true;
+
+    // Ensure galaxy has a Zylon sector and a starbase sector for the demo
+    const gal = galaxy;
+    let hasZylon = false;
+    let hasBase = false;
+    for (const s of gal.sectors) {
+        if (s.zylons > 0 && !(s.x === gal.playerX && s.y === gal.playerY)) hasZylon = true;
+        if (s.starbase && !(s.x === gal.playerX && s.y === gal.playerY)) hasBase = true;
+    }
+    // Force a Zylon sector if none found
+    if (!hasZylon) {
+        const s = getSector(5, 2);
+        s.zylons = 3;
+        countZylons();
+    }
+    // Force a starbase if none found
+    if (!hasBase) {
+        const s = getSector(10, 5);
+        s.starbase = true;
+    }
+
+    // Show reticle without pointer lock
+    if (reticle) reticle.style.display = 'block';
+
+    // Build API facade
+    const demoApi = {
+        setSpeed(level) {
+            state.speedLevel = level;
+            state.speed = (level / 9) * MAX_SPEED;
+            speedEl.textContent = String(level);
+            updateEngineHum(level);
+        },
+        setPitch(v) { state.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, v)); },
+        setYaw(v) { state.yaw = v; },
+        setEnergy(v) { state.energy = v; },
+        setShields(on) {
+            state.shields = on;
+            shieldEl.textContent = on ? 'ON' : 'OFF';
+            shieldEl.className = on ? 'on' : 'off';
+        },
+        setComputer(on) {
+            state.computer = on;
+            computerEl.textContent = on ? 'ON' : 'OFF';
+            computerEl.className = on ? 'on' : 'off';
+        },
+        setView(v) {
+            state.view = v;
+            viewEl.textContent = v === 1 ? 'FORE VIEW' : 'AFT VIEW';
+        },
+        fireTorpedo() { fireTorpedo(); },
+        openChart() { openChart(); },
+        closeChart() { closeChart(); },
+        moveCursor(dx, dy) { moveCursor(dx, dy); },
+        setCursor(x, y) {
+            galaxy.cursorX = x;
+            galaxy.cursorY = y;
+            renderChart();
+        },
+        startHyperwarp() { startHyperwarp(); },
+        showMessage(text, duration) { showMessage(text, duration); },
+        getState() { return state; },
+        getGalaxy() { return galaxy; },
+        getCombat() { return combat; },
+        getCameraPosition() { return { x: camera.position.x, y: camera.position.y, z: camera.position.z }; },
+        showDemoIndicator(show) {
+            if (demoIndicator) {
+                demoIndicator.classList.toggle('hidden', !show);
+            }
+        },
+        forceSectorClear() {
+            const sector = getSector(galaxy.playerX, galaxy.playerY);
+            sector.zylons = 0;
+            countZylons();
+            clearCombatState();
+            clearTorpedoes();
+            showMessage('SECTOR CLEAR - ALL ZYLONS DESTROYED', 4000);
+            playSectorClear();
+        },
+        endDemo() { stopDemo(); },
+    };
+
+    const steps = buildDemoTimeline(demoApi);
+    demoController = new DemoController(demoApi, steps);
+    demoController.start();
+}
+
+function stopDemo() {
+    demoActive = false;
+    if (demoController) {
+        demoController.stop();
+        demoController = null;
+    }
+
+    // Clean up game state
+    clearTorpedoes();
+    clearCombatState();
+    removeStarbase();
+    stopEngineHum();
+
+    // Close overlays
+    closeChart();
+    state.warping = false;
+    warpOverlay.classList.add('hidden');
+    warpOverlay.classList.remove('warp-active', 'warp-flash');
+
+    // Hide demo indicator
+    if (demoIndicator) demoIndicator.classList.add('hidden');
+
+    // Reset camera
+    camera.position.set(0, 0, 0);
+    state.pitch = 0;
+    state.yaw = 0;
+
+    // Return to title screen
+    gameStarted = false;
+    state.gameOver = false;
+    if (reticle) reticle.style.display = 'none';
+    showMessage('', 1);
+    titleScreen.classList.remove('hidden');
+}
+
+// Wire up difficulty buttons
+document.querySelectorAll('.diff-btn[data-diff]').forEach(btn => {
+    btn.addEventListener('click', () => {
+        startGame(btn.dataset.diff);
+    });
+});
+
+// Wire up demo button
+const demoBtn = $('demo-btn');
+if (demoBtn) {
+    demoBtn.addEventListener('click', () => {
+        startDemo();
+    });
+}
+
+// ============================================================
 // INIT
 // ============================================================
-initGalaxy();
-updateDamageDisplay();
-updateSectorDisplay();
-showMessage('STAR RAIDERS - CLICK TO ENGAGE', 999999);
 if (reticle) reticle.style.display = 'none';
 requestAnimationFrame(animate);

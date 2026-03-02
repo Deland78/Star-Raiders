@@ -222,15 +222,24 @@ describe('applyDamageToPlayer', () => {
         expect(result.systemDamaged).toBeNull();
     });
 
-    it('no shields = guaranteed system damage', () => {
+    it('no shields = ship destroyed', () => {
         const ps = {
             shields: false,
             energy: 5000,
             damage: { P: false, E: false, S: false, C: false, L: false, R: false },
         };
         const result = applyDamageToPlayer(ps, 200, makeRng([0.5]));
-        expect(result.shieldsAbsorbed).toBe(false);
-        expect(result.systemDamaged).not.toBeNull();
+        expect(result.destroyed).toBe(true);
+    });
+
+    it('shields damaged (S) = ship destroyed even if shields toggled on', () => {
+        const ps = {
+            shields: true,
+            energy: 5000,
+            damage: { P: false, E: false, S: true, C: false, L: false, R: false },
+        };
+        const result = applyDamageToPlayer(ps, 200, makeRng([0.5]));
+        expect(result.destroyed).toBe(true);
     });
 
     it('shield bleedthrough when energy is low', () => {

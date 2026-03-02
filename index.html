@@ -9,9 +9,11 @@
 <body>
     <!-- Warp overlay (above canvas, below UI) -->
     <div id="warp-overlay" class="hidden"></div>
+    <div id="hit-flash"></div>
 
     <div id="ui-container">
         <div id="view-indicator">FORE VIEW</div>
+        <div id="demo-indicator" class="hidden">DEMO MODE - PRESS ANY KEY TO PLAY</div>
 
         <svg id="targeting-reticle" width="80" height="80" viewBox="0 0 80 80">
             <circle cx="40" cy="40" r="1.5" fill="#0f0"/>
@@ -41,9 +43,19 @@
             <div id="message-console"></div>
         </div>
 
-        <div id="click-prompt">
-            <div class="prompt-title">STAR RAIDERS</div>
-            <div class="prompt-sub">Click to engage</div>
+        <div id="title-screen">
+            <div class="title-name">STAR RAIDERS</div>
+            <div class="title-sub">SELECT MISSION DIFFICULTY</div>
+            <div class="title-buttons">
+                <button class="diff-btn" data-diff="novice">NOVICE</button>
+                <button class="diff-btn" data-diff="pilot">PILOT</button>
+                <button class="diff-btn" data-diff="warrior">WARRIOR</button>
+                <button class="diff-btn" data-diff="commander">COMMANDER</button>
+                <button id="demo-btn" class="diff-btn demo-btn">DEMO</button>
+            </div>
+            <div class="title-controls">
+                MOUSE: Aim &bull; CLICK/SPACE: Fire &bull; 0-9: Speed &bull; G: Chart &bull; S: Shields
+            </div>
         </div>
     </div>
 

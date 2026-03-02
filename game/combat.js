@@ -238,9 +238,9 @@ const SYSTEMS = ['P', 'E', 'S', 'C', 'L', 'R'];
  * @param {function} rng
  */
 export function applyDamageToPlayer(playerState, amount, rng = Math.random) {
-    const result = { energyLost: 0, systemDamaged: null, shieldsAbsorbed: false };
+    const result = { energyLost: 0, systemDamaged: null, shieldsAbsorbed: false, destroyed: false };
 
-    if (playerState.shields && playerState.energy > 0) {
+    if (playerState.shields && !playerState.damage.S && playerState.energy > 0) {
         // Shields absorb most damage as energy cost
         const absorbed = amount * 2; // shields drain double the damage as energy
         const energyLoss = Math.min(absorbed, playerState.energy);
@@ -254,16 +254,12 @@ export function applyDamageToPlayer(playerState, amount, rng = Math.random) {
             playerState.damage[sys] = true;
             result.systemDamaged = sys;
         }
+    } else if (!playerState.shields || playerState.damage.S) {
+        // No shields or shields damaged — ship destroyed
+        result.destroyed = true;
     } else {
-        // No shields — guaranteed system damage
-        const sys = SYSTEMS[Math.floor(rng() * SYSTEMS.length)];
-        playerState.damage[sys] = true;
-        result.systemDamaged = sys;
-
-        // Also lose some energy
-        const energyLoss = Math.min(amount * 0.5, playerState.energy);
-        playerState.energy -= energyLoss;
-        result.energyLost = energyLoss;
+        // Shields on but no energy left — ship destroyed
+        result.destroyed = true;
     }
 
     return result;
