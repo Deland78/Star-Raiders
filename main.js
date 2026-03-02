@@ -266,6 +266,7 @@ const chartCost = $('chart-cost');
 const chartZylons = $('chart-zylons');
 const warpOverlay = $('warp-overlay');
 const demoIndicator = $('demo-indicator');
+const helpOverlay = $('help-overlay');
 
 // ============================================================
 // VISUAL EFFECTS
@@ -476,7 +477,7 @@ function createStarfield() {
         positions[i * 3 + 1] = (Math.random() - 0.5) * STAR_BOUNDS;
         positions[i * 3 + 2] = (Math.random() - 0.5) * STAR_BOUNDS;
         const r = Math.random();
-        sizes[i] = r < 0.6 ? 1.5 : r < 0.85 ? 3.0 : 5.0;
+        sizes[i] = r < 0.5 ? 3.0 : r < 0.8 ? 5.0 : 8.0;
     }
 
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -490,9 +491,9 @@ function createStarfield() {
             void main() {
                 vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
                 float dist = -mvPosition.z;
-                gl_PointSize = size * (150.0 / dist);
-                gl_PointSize = clamp(gl_PointSize, 0.5, 6.0);
-                vBrightness = clamp(1.0 - dist / ${STAR_BOUNDS.toFixed(1)}, 0.3, 1.0);
+                gl_PointSize = size * (200.0 / dist);
+                gl_PointSize = clamp(gl_PointSize, 1.0, 10.0);
+                vBrightness = clamp(1.0 - dist / ${STAR_BOUNDS.toFixed(1)}, 0.4, 1.0);
                 gl_Position = projectionMatrix * mvPosition;
             }
         `,
@@ -518,7 +519,7 @@ scene.add(starfield);
 // TORPEDOES
 // ============================================================
 const torpedoes = [];
-const torpedoGeom = new THREE.BoxGeometry(0.4, 0.4, 4);
+const torpedoGeom = new THREE.BoxGeometry(1.0, 1.0, 8);
 const torpedoMat = new THREE.MeshBasicMaterial({ color: 0x00ffcc });
 
 function fireTorpedo() {
@@ -608,6 +609,21 @@ function updateDamageDisplay() {
 
 function updateSectorDisplay() {
     sectorEl.textContent = `${galaxy.playerX},${galaxy.playerY}`;
+}
+
+// ============================================================
+// HELP OVERLAY
+// ============================================================
+let helpOpen = false;
+
+function toggleHelp() {
+    helpOpen = !helpOpen;
+    if (helpOverlay) helpOverlay.classList.toggle('hidden', !helpOpen);
+}
+
+function closeHelp() {
+    helpOpen = false;
+    if (helpOverlay) helpOverlay.classList.add('hidden');
 }
 
 // ============================================================
@@ -766,6 +782,17 @@ function completeHyperwarp() {
 // ============================================================
 document.addEventListener('keydown', (e) => {
     if (demoActive) { stopDemo(); return; }
+
+    // --- Help overlay ---
+    if (e.key === '?' || e.key === '/') {
+        toggleHelp();
+        return;
+    }
+    if (helpOpen) {
+        closeHelp();
+        return;
+    }
+
     if (state.gameOver) return;
 
     // --- Chart-specific controls ---
@@ -1206,7 +1233,7 @@ function startGame(diffKey, { requestLock = true } = {}) {
     // Hide title, request pointer lock
     titleScreen.classList.add('hidden');
     if (requestLock) {
-        showMessage(`${difficulty.label} MISSION - PRESS G FOR GALACTIC CHART`, 6000);
+        showMessage(`${difficulty.label} MISSION - PRESS ? FOR HELP`, 6000);
         requestPointerLock();
     }
 }
@@ -1318,6 +1345,7 @@ function stopDemo() {
 
     // Close overlays
     closeChart();
+    closeHelp();
     state.warping = false;
     warpOverlay.classList.add('hidden');
     warpOverlay.classList.remove('warp-active', 'warp-flash');

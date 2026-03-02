@@ -260,6 +260,87 @@ canvas {
     50% { opacity: 1; }
 }
 
+/* === Help Overlay === */
+
+#help-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.92);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+}
+
+#help-overlay.hidden {
+    display: none;
+}
+
+#help-panel {
+    max-width: 520px;
+    width: 90vw;
+    padding: 25px 35px;
+    border: 1px solid rgba(0, 255, 0, 0.4);
+    background: rgba(0, 15, 0, 0.8);
+}
+
+#help-title {
+    font-size: 1.6rem;
+    color: #0f0;
+    text-shadow: 0 0 10px #0f0;
+    letter-spacing: 0.3em;
+    text-align: center;
+    margin-bottom: 20px;
+}
+
+#help-content {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px 30px;
+}
+
+.help-section {
+    margin-bottom: 4px;
+}
+
+.help-heading {
+    font-size: 0.85rem;
+    color: #0af;
+    text-shadow: 0 0 5px #0af;
+    letter-spacing: 0.15em;
+    margin-bottom: 6px;
+    border-bottom: 1px solid rgba(0, 170, 255, 0.3);
+    padding-bottom: 3px;
+}
+
+.help-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 0.8rem;
+    color: #ccc;
+    margin-bottom: 3px;
+}
+
+.help-key {
+    color: #0f0;
+    text-shadow: 0 0 4px #0f0;
+    font-weight: bold;
+    white-space: nowrap;
+}
+
+#help-hint {
+    text-align: center;
+    margin-top: 18px;
+    font-size: 0.75rem;
+    color: #666;
+    letter-spacing: 0.1em;
+}
+
 /* === Energy Warning === */
 
 .energy-low {
