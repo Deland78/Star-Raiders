@@ -11,7 +11,7 @@ import {
     initAudio, playTorpedoFire, playExplosion, playShieldHit,
     playPlayerHit, playPlayerDestroyed, playHyperwarpStart,
     playHyperwarpEnd, playWarning, playTargetLock, playDock,
-    playSectorClear, updateEngineHum, stopEngineHum,
+    playSectorClear, updateEngineHum, stopEngineHum, toggleMute,
 } from './game/audio.js';
 import { DemoController, buildDemoTimeline } from './game/demo.js';
 
@@ -20,7 +20,7 @@ import { DemoController, buildDemoTimeline } from './game/demo.js';
 // ============================================================
 const STAR_COUNT = 4000;
 const STAR_BOUNDS = 2000;
-const MAX_SPEED = 800;
+const MAX_SPEED = 400; // 5x boost (was 80)
 const MAX_ENERGY = 9999;
 const TORPEDO_SPEED = 1500;
 const TORPEDO_LIFETIME = 2.0;
@@ -35,6 +35,10 @@ const WARP_SPEED = 50000;
 const ZYLON_MOVE_INTERVAL = 25; // seconds between Zylon movements
 const TARGETING_CONE = 0.3; // half-angle in radians for target lock
 const HOMING_STRENGTH = 0.08; // how aggressively torpedoes home
+const SRS_SIZE = 180;
+const SRS_CENTER = 90;
+const SRS_RANGE = 1000;
+const SRS_SCALE = SRS_CENTER / SRS_RANGE;
 
 // ============================================================
 // DIFFICULTY SETTINGS
@@ -48,12 +52,14 @@ const DIFFICULTIES = {
 let difficulty = DIFFICULTIES.pilot; // default, set by menu
 let demoActive = false;
 let demoController = null;
+let debugVisible = true;
 
 // ============================================================
 // GAME STATE
 // ============================================================
 const state = {
     speed: 0,
+    targetSpeed: 0,
     speedLevel: 0,
     energy: MAX_ENERGY,
     shields: false,
@@ -212,14 +218,14 @@ const combat = {
 
 // Enemy mesh geometries (wireframe retro aesthetic)
 const enemyGeometries = {
-    fighter: new THREE.ConeGeometry(8, 20, 6),
-    cruiser: new THREE.CylinderGeometry(5, 14, 28, 6),
-    basestar: new THREE.OctahedronGeometry(22),
+    fighter: new THREE.ConeGeometry(12, 30, 6),
+    cruiser: new THREE.CylinderGeometry(7.5, 21, 42, 6),
+    basestar: new THREE.OctahedronGeometry(33),
 };
 const enemyMaterials = {
-    fighter: new THREE.MeshBasicMaterial({ color: 0xff3333, wireframe: true }),
-    cruiser: new THREE.MeshBasicMaterial({ color: 0xff8800, wireframe: true }),
-    basestar: new THREE.MeshBasicMaterial({ color: 0xff00ff, wireframe: true }),
+    fighter: new THREE.MeshBasicMaterial({ color: 0xff3333 }),
+    cruiser: new THREE.MeshBasicMaterial({ color: 0xff8800 }),
+    basestar: new THREE.MeshBasicMaterial({ color: 0xff00ff }),
 };
 const shotGeom = new THREE.SphereGeometry(1.5, 4, 4);
 const shotMat = new THREE.MeshBasicMaterial({ color: 0xff4444 });
@@ -232,14 +238,14 @@ function spawnCombatEnemies(zylonCount) {
     // Apply difficulty scaling to spawned enemies
     for (const e of combat.enemies) {
         e.speed *= difficulty.enemySpeedMul;
+        e.accel *= difficulty.enemySpeedMul;
         e.fireRate /= difficulty.enemyFireMul; // faster fire = lower cooldown
         e.fireCooldown = e.fireRate * 0.5;
     }
     for (const e of combat.enemies) {
-        const mesh = new THREE.Mesh(
-            enemyGeometries[e.type],
-            enemyMaterials[e.type],
-        );
+        const mat = enemyMaterials[e.type].clone();
+        const mesh = new THREE.Mesh(enemyGeometries[e.type], mat);
+        mesh.frustumCulled = false; // DEBUG: rule out frustum culling at large coords
         mesh.position.set(e.x, e.y, e.z);
         scene.add(mesh);
         combat.enemyMeshes.push(mesh);
@@ -267,6 +273,11 @@ const chartZylons = $('chart-zylons');
 const warpOverlay = $('warp-overlay');
 const demoIndicator = $('demo-indicator');
 const helpOverlay = $('help-overlay');
+const srsCanvas = $('srs-canvas');
+const srsCtx = srsCanvas ? srsCanvas.getContext('2d') : null;
+const targetingOverlay = $('targeting-overlay');
+const targetingCtx = targetingOverlay ? targetingOverlay.getContext('2d') : null;
+const debugEl = $('debug-overlay');
 
 // ============================================================
 // VISUAL EFFECTS
@@ -396,6 +407,7 @@ function checkDocking(delta) {
     if (dist < DOCK_DISTANCE) {
         docking = true;
         state.speed = 0;
+        state.targetSpeed = 0;
         state.speedLevel = 0;
         speedEl.textContent = '0';
         stopEngineHum();
@@ -452,8 +464,8 @@ document.addEventListener('pointerlockchange', () => {
 document.addEventListener('mousemove', (e) => {
     if (demoActive) return;
     if (!state.pointerLocked || state.paused || state.gameOver || state.chartOpen || state.warping) return;
-    state.yaw -= e.movementX * 0.002;
-    state.pitch -= e.movementY * 0.002;
+    state.yaw -= e.movementX * 0.00032;
+    state.pitch -= e.movementY * 0.00032;
     state.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, state.pitch));
 });
 
@@ -513,6 +525,7 @@ function createStarfield() {
 }
 
 const starfield = createStarfield();
+starfield.frustumCulled = false;
 scene.add(starfield);
 
 // ============================================================
@@ -759,6 +772,7 @@ function completeHyperwarp() {
     state.pitch = 0;
     state.yaw = 0;
     state.speed = 0;
+    state.targetSpeed = 0;
     state.speedLevel = 0;
     speedEl.textContent = '0';
 
@@ -827,7 +841,7 @@ document.addEventListener('keydown', (e) => {
             state.speedLevel = 3;
             showMessage('ENGINES DAMAGED - MAX SPEED 3');
         }
-        state.speed = (state.speedLevel / 9) * MAX_SPEED;
+        state.targetSpeed = (state.speedLevel / 9) * MAX_SPEED;
         speedEl.textContent = state.speedLevel;
         updateEngineHum(state.speedLevel);
     }
@@ -871,17 +885,34 @@ document.addEventListener('keydown', (e) => {
             fireTorpedo();
             e.preventDefault();
             break;
+        case 'x':
+            debugVisible = !debugVisible;
+            showMessage(debugVisible ? 'DEBUG ON' : 'DEBUG OFF');
+            break;
+        case 'q':
+            showMessage(toggleMute() ? 'SOUND OFF' : 'SOUND ON');
+            break;
     }
 });
 
 // ============================================================
 // WINDOW RESIZE
 // ============================================================
+function resizeTargetingOverlay() {
+    if (targetingOverlay) {
+        targetingOverlay.width = window.innerWidth;
+        targetingOverlay.height = window.innerHeight;
+    }
+}
+
 window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    resizeTargetingOverlay();
 });
+
+resizeTargetingOverlay();
 
 // ============================================================
 // PRE-ALLOCATED OBJECTS
@@ -897,7 +928,465 @@ const _cameraInverse = new THREE.Matrix4();
 const _yAxis = new THREE.Vector3(0, 1, 0);
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _combatFwd = new THREE.Vector3();
+const _enemyRelative = new THREE.Vector3();
+const _screenPos = new THREE.Vector3();
+const _qInv = new THREE.Quaternion();
+const _debugFwd = new THREE.Vector3();
 _qAft.setFromAxisAngle(_yAxis, Math.PI);
+
+// ============================================================
+// SHORT-RANGE SCANNER
+// ============================================================
+const ENEMY_COLORS = { fighter: '#f33', cruiser: '#f80', basestar: '#f0f' };
+
+function drawSRS() {
+    if (!srsCtx) return;
+    const ctx = srsCtx;
+
+    // Hide when chart open, warping, or game not started
+    if (state.chartOpen || state.warping || !gameStarted) {
+        srsCanvas.style.display = 'none';
+        return;
+    }
+    srsCanvas.style.display = 'block';
+
+    ctx.clearRect(0, 0, SRS_SIZE, SRS_SIZE);
+
+    // Damaged state: static noise
+    if (state.damage.L) {
+        for (let i = 0; i < 600; i++) {
+            const gx = Math.random() * SRS_SIZE;
+            const gy = Math.random() * SRS_SIZE;
+            const brightness = Math.random() * 0.6;
+            ctx.fillStyle = `rgba(0, ${Math.floor(180 * brightness)}, 0, ${0.3 + brightness * 0.5})`;
+            ctx.fillRect(gx, gy, 2, 2);
+        }
+        if (Math.random() > 0.3) {
+            ctx.fillStyle = '#0f0';
+            ctx.font = 'bold 14px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText('DAMAGED', SRS_CENTER, SRS_CENTER + 5);
+        }
+        // Label
+        ctx.fillStyle = 'rgba(0, 255, 0, 0.5)';
+        ctx.font = '10px Courier New';
+        ctx.textAlign = 'left';
+        ctx.fillText('S.R.S.', 4, 12);
+        return;
+    }
+
+    // Distance rings
+    ctx.strokeStyle = 'rgba(0, 255, 0, 0.15)';
+    ctx.lineWidth = 1;
+    for (const r of [30, 60, 90]) {
+        ctx.beginPath();
+        ctx.arc(SRS_CENTER, SRS_CENTER, r, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+
+    // Crosshairs
+    ctx.strokeStyle = 'rgba(0, 255, 0, 0.1)';
+    ctx.beginPath();
+    ctx.moveTo(SRS_CENTER, 0);
+    ctx.lineTo(SRS_CENTER, SRS_SIZE);
+    ctx.moveTo(0, SRS_CENTER);
+    ctx.lineTo(SRS_SIZE, SRS_CENTER);
+    ctx.stroke();
+
+    // Player heading indicator (small triangle at center pointing up)
+    ctx.fillStyle = '#0f0';
+    ctx.beginPath();
+    ctx.moveTo(SRS_CENTER, SRS_CENTER - 5);
+    ctx.lineTo(SRS_CENTER - 3, SRS_CENTER + 3);
+    ctx.lineTo(SRS_CENTER + 3, SRS_CENTER + 3);
+    ctx.closePath();
+    ctx.fill();
+
+    // Plot enemies — rotate by yaw so heading is always up
+    const cosYaw = Math.cos(state.yaw);
+    const sinYaw = Math.sin(state.yaw);
+
+    for (let i = 0; i < combat.enemies.length; i++) {
+        const e = combat.enemies[i];
+        if (e.hp <= 0) continue;
+
+        // Relative position in world space (XZ plane)
+        const rx = e.x - camera.position.x;
+        const rz = e.z - camera.position.z;
+
+        // Rotate by negative yaw
+        let sx = rx * cosYaw - rz * sinYaw;
+        let sz = rx * sinYaw + rz * cosYaw;
+
+        // Convert to scanner coords: +X = right, -Z = forward (up on screen)
+        let px = sx * SRS_SCALE;
+        let py = sz * SRS_SCALE; // -Z forward maps to negative py = up on screen
+
+        // Clamp to edge if beyond range
+        const dist = Math.sqrt(px * px + py * py);
+        if (dist > SRS_CENTER - 4) {
+            const scale = (SRS_CENTER - 4) / dist;
+            px *= scale;
+            py *= scale;
+        }
+
+        const screenX = SRS_CENTER + px;
+        const screenY = SRS_CENTER + py;
+        const color = ENEMY_COLORS[e.type] || '#f33';
+
+        // Locked target highlight: pulsing ring
+        if (i === combat.lockedTarget) {
+            const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.008);
+            ctx.strokeStyle = `rgba(255, 255, 255, ${pulse})`;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(screenX, screenY, 7, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+
+        // Enemy blip
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(screenX, screenY, 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Elevation indicator — world-space altitude difference
+        // Uses world Y offset and XZ distance so the tick always reflects
+        // the true altitude gap, regardless of camera pitch.
+        const worldY = e.y - camera.position.y;
+        const worldXZ = Math.sqrt(rx * rx + rz * rz);
+        const elevAngle = Math.atan2(Math.abs(worldY), Math.max(worldXZ, 1));
+        // Show tick when elevation angle > ~5 degrees
+        if (elevAngle > 0.09) {
+            const tickLen = Math.min(elevAngle * 14, 22);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(screenX, screenY);
+            const dir = worldY > 0 ? -1 : 1; // above player → up, below → down
+            ctx.lineTo(screenX, screenY + dir * tickLen);
+            ctx.stroke();
+            // Arrowhead
+            ctx.beginPath();
+            ctx.moveTo(screenX, screenY + dir * tickLen);
+            ctx.lineTo(screenX - 3, screenY + dir * (tickLen - 4));
+            ctx.lineTo(screenX + 3, screenY + dir * (tickLen - 4));
+            ctx.closePath();
+            ctx.fill();
+        }
+    }
+
+    // Plot starbase as cyan diamond
+    if (starbaseMesh) {
+        const rx = starbaseMesh.position.x - camera.position.x;
+        const rz = starbaseMesh.position.z - camera.position.z;
+        let sx = rx * cosYaw - rz * sinYaw;
+        let sz = rx * sinYaw + rz * cosYaw;
+        let px = sx * SRS_SCALE;
+        let py = sz * SRS_SCALE;
+        const dist = Math.sqrt(px * px + py * py);
+        if (dist > SRS_CENTER - 4) {
+            const scale = (SRS_CENTER - 4) / dist;
+            px *= scale;
+            py *= scale;
+        }
+        const bx = SRS_CENTER + px;
+        const by = SRS_CENTER + py;
+        ctx.fillStyle = '#0df';
+        ctx.beginPath();
+        ctx.moveTo(bx, by - 4);
+        ctx.lineTo(bx + 4, by);
+        ctx.lineTo(bx, by + 4);
+        ctx.lineTo(bx - 4, by);
+        ctx.closePath();
+        ctx.fill();
+    }
+
+    // Labels
+    ctx.fillStyle = 'rgba(0, 255, 0, 0.6)';
+    ctx.font = '10px Courier New';
+    ctx.textAlign = 'left';
+    ctx.fillText('S.R.S.', 4, 12);
+    ctx.textAlign = 'right';
+    ctx.fillText(`${SRS_RANGE}m`, SRS_SIZE - 4, 12);
+}
+
+// ============================================================
+// TARGETING COMPUTER OVERLAY
+// ============================================================
+
+function projectToScreen(worldX, worldY, worldZ) {
+    _screenPos.set(worldX, worldY, worldZ);
+    _screenPos.applyMatrix4(camera.matrixWorldInverse);
+    const inFront = _screenPos.z < 0; // camera looks along -Z in local space
+    _screenPos.applyMatrix4(camera.projectionMatrix);
+    const w = targetingOverlay.width;
+    const h = targetingOverlay.height;
+    return {
+        x: (_screenPos.x * 0.5 + 0.5) * w,
+        y: (-_screenPos.y * 0.5 + 0.5) * h,
+        inFront,
+    };
+}
+
+function drawTargetBracket(ctx, enemy, screenX, screenY, dist) {
+    const color = ENEMY_COLORS[enemy.type] || '#f33';
+    // Bracket size: larger when closer (inversely proportional)
+    const size = Math.max(20, Math.min(60, 3000 / Math.max(dist, 1)));
+    const half = size / 2;
+    const tick = size * 0.25;
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+
+    // Diamond shape
+    ctx.beginPath();
+    ctx.moveTo(screenX, screenY - half);
+    ctx.lineTo(screenX + half, screenY);
+    ctx.lineTo(screenX, screenY + half);
+    ctx.lineTo(screenX - half, screenY);
+    ctx.closePath();
+    ctx.stroke();
+
+    // Corner ticks
+    ctx.beginPath();
+    // Top
+    ctx.moveTo(screenX - tick, screenY - half - 4);
+    ctx.lineTo(screenX + tick, screenY - half - 4);
+    // Bottom
+    ctx.moveTo(screenX - tick, screenY + half + 4);
+    ctx.lineTo(screenX + tick, screenY + half + 4);
+    // Left
+    ctx.moveTo(screenX - half - 4, screenY - tick);
+    ctx.lineTo(screenX - half - 4, screenY + tick);
+    // Right
+    ctx.moveTo(screenX + half + 4, screenY - tick);
+    ctx.lineTo(screenX + half + 4, screenY + tick);
+    ctx.stroke();
+
+    // Label: type + distance
+    const label = `${enemy.type.toUpperCase()} ${Math.floor(dist)}m`;
+    ctx.fillStyle = color;
+    ctx.font = '12px Courier New';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, screenX, screenY + half + 18);
+}
+
+function drawOffscreenIndicator(ctx, worldX, worldY, worldZ) {
+    // Transform to camera space to get correct direction
+    _screenPos.set(worldX, worldY, worldZ);
+    _screenPos.applyMatrix4(camera.matrixWorldInverse);
+    const behindCamera = _screenPos.z > 0; // camera looks along -Z
+
+    // Project to NDC for screen direction
+    _screenPos.applyMatrix4(camera.projectionMatrix);
+
+    const w = targetingOverlay.width;
+    const h = targetingOverlay.height;
+    const margin = 30;
+
+    // Direction from center of screen to projected point
+    let dx = _screenPos.x;
+    let dy = -_screenPos.y;
+
+    // If behind camera, perspective divide flipped coords — flip back
+    if (behindCamera) {
+        dx = -dx;
+        dy = -dy;
+    }
+
+    // Normalize and place arrow at screen edge
+    const len = Math.sqrt(dx * dx + dy * dy);
+    if (len < 0.001) return;
+    dx /= len;
+    dy /= len;
+
+    // Find edge intersection
+    const cx = w / 2;
+    const cy = h / 2;
+    const edgeX = cx + dx * (cx - margin);
+    const edgeY = cy + dy * (cy - margin);
+
+    // Clamp to screen bounds
+    const ax = Math.max(margin, Math.min(w - margin, edgeX));
+    const ay = Math.max(margin, Math.min(h - margin, edgeY));
+
+    // Draw arrow
+    const angle = Math.atan2(dy, dx);
+    const arrowSize = 12;
+
+    ctx.strokeStyle = '#0f0';
+    ctx.fillStyle = '#0f0';
+    ctx.lineWidth = 2;
+
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(angle);
+
+    ctx.beginPath();
+    ctx.moveTo(arrowSize, 0);
+    ctx.lineTo(-arrowSize * 0.5, -arrowSize * 0.5);
+    ctx.lineTo(-arrowSize * 0.5, arrowSize * 0.5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+}
+
+function drawEnemyMarkers(ctx, w, h) {
+    const margin = 20;
+    const armLen = 10;
+    const lw = 2.5;
+
+    for (let i = 0; i < combat.enemies.length; i++) {
+        const e = combat.enemies[i];
+        if (e.hp <= 0) continue;
+
+        const color = ENEMY_COLORS[e.type] || '#f33';
+        const scr = projectToScreen(e.x, e.y, e.z);
+
+        let px, py;
+
+        if (scr.inFront && scr.x >= margin && scr.x <= w - margin &&
+            scr.y >= margin && scr.y <= h - margin) {
+            // On screen — draw at projected position
+            px = scr.x;
+            py = scr.y;
+        } else {
+            // Off screen or behind camera — clamp to edge
+            // _screenPos still has NDC values from projectToScreen
+            let dx = _screenPos.x;
+            let dy = -_screenPos.y;
+
+            if (!scr.inFront) {
+                dx = -dx;
+                dy = -dy;
+            }
+
+            const len = Math.sqrt(dx * dx + dy * dy);
+            if (len < 0.001) continue;
+            dx /= len;
+            dy /= len;
+
+            // Ray-rectangle intersection from screen center
+            const hw = w / 2 - margin;
+            const hh = h / 2 - margin;
+            let t = Infinity;
+            if (Math.abs(dx) > 0.001) t = Math.min(t, hw / Math.abs(dx));
+            if (Math.abs(dy) > 0.001) t = Math.min(t, hh / Math.abs(dy));
+
+            px = w / 2 + dx * t;
+            py = h / 2 + dy * t;
+        }
+
+        // Draw "+" marker
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.moveTo(px - armLen, py);
+        ctx.lineTo(px + armLen, py);
+        ctx.moveTo(px, py - armLen);
+        ctx.lineTo(px, py + armLen);
+        ctx.stroke();
+    }
+}
+
+function drawTargetingOverlay() {
+    if (!targetingCtx) return;
+    const ctx = targetingCtx;
+    const w = targetingOverlay.width;
+    const h = targetingOverlay.height;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Don't draw during chart, warp, game not started
+    if (state.chartOpen || state.warping || !gameStarted || state.gameOver) return;
+    if (combat.enemies.length === 0) return;
+
+    // --- DEBUG: draw lines from screen center to every in-front enemy ---
+    if (debugVisible) {
+        const cx = w / 2, cy = h / 2;
+        for (let i = 0; i < combat.enemies.length; i++) {
+            const e = combat.enemies[i];
+            if (e.hp <= 0) continue;
+            const scr = projectToScreen(e.x, e.y, e.z);
+            if (!scr.inFront) continue; // skip enemies behind camera
+            ctx.strokeStyle = '#ff0';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(scr.x, scr.y);
+            ctx.stroke();
+            // Small crosshair at enemy's projected position
+            ctx.setLineDash([]);
+            ctx.strokeStyle = '#ff0';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(scr.x - 8, scr.y); ctx.lineTo(scr.x + 8, scr.y);
+            ctx.moveTo(scr.x, scr.y - 8); ctx.lineTo(scr.x, scr.y + 8);
+            ctx.stroke();
+        }
+        ctx.setLineDash([]); // reset dash
+    }
+
+    // --- Enemy "+" markers (always visible) ---
+    drawEnemyMarkers(ctx, w, h);
+
+    // --- Targeting computer overlay (requires computer ON and undamaged) ---
+    if (!state.computer || state.damage.C) return;
+
+    if (combat.lockedTarget !== null) {
+        // Locked target: draw bracket
+        const e = combat.enemies[combat.lockedTarget];
+        if (e && e.hp > 0) {
+            const screen = projectToScreen(e.x, e.y, e.z);
+            // Calculate distance
+            _enemyRelative.set(
+                e.x - camera.position.x,
+                e.y - camera.position.y,
+                e.z - camera.position.z,
+            );
+            const dist = _enemyRelative.length();
+
+            if (screen.inFront) {
+                // In front of camera — draw bracket
+                drawTargetBracket(ctx, e, screen.x, screen.y, dist);
+            } else {
+                // Behind camera — show indicator
+                drawOffscreenIndicator(ctx, e.x, e.y, e.z);
+            }
+        }
+    } else {
+        // No lock: show bracket or indicator toward nearest living enemy
+        let nearestDist = Infinity;
+        let nearestIdx = -1;
+        for (let i = 0; i < combat.enemies.length; i++) {
+            const e = combat.enemies[i];
+            if (e.hp <= 0) continue;
+            _enemyRelative.set(
+                e.x - camera.position.x,
+                e.y - camera.position.y,
+                e.z - camera.position.z,
+            );
+            const d = _enemyRelative.length();
+            if (d < nearestDist) {
+                nearestDist = d;
+                nearestIdx = i;
+            }
+        }
+        if (nearestIdx >= 0) {
+            const e = combat.enemies[nearestIdx];
+            const screen = projectToScreen(e.x, e.y, e.z);
+            // Check if enemy is on-screen (in front of camera and within view)
+            if (screen.inFront && screen.x > 0 && screen.x < w && screen.y > 0 && screen.y < h) {
+                drawTargetBracket(ctx, e, screen.x, screen.y, nearestDist);
+            } else {
+                drawOffscreenIndicator(ctx, e.x, e.y, e.z);
+            }
+        }
+    }
+}
 
 // ============================================================
 // GAME LOOP
@@ -913,6 +1402,10 @@ function animate(now) {
 
     // Skip updates before game starts or when paused/game over (still render)
     if (!gameStarted || state.paused || (state.gameOver && !demoActive)) {
+        if (!gameStarted || state.gameOver) {
+            if (srsCanvas) srsCanvas.style.display = 'none';
+            if (targetingCtx) targetingCtx.clearRect(0, 0, targetingOverlay.width, targetingOverlay.height);
+        }
         renderer.render(scene, camera);
         return;
     }
@@ -924,7 +1417,11 @@ function animate(now) {
     }
 
     // Skip rendering while chart is open
-    if (state.chartOpen) return;
+    if (state.chartOpen) {
+        if (srsCanvas) srsCanvas.style.display = 'none';
+        if (targetingCtx) targetingCtx.clearRect(0, 0, targetingOverlay.width, targetingOverlay.height);
+        return;
+    }
 
     // --- Torpedo cooldown ---
     if (state.torpedoCooldown > 0) {
@@ -972,6 +1469,14 @@ function animate(now) {
         camera.quaternion.copy(_qShip).multiply(_qAft);
     } else {
         camera.quaternion.copy(_qShip);
+    }
+
+    // --- Speed ramping (gradual acceleration/deceleration) ---
+    const PLAYER_ACCEL = MAX_SPEED / 9; // ~1 speed level per second
+    if (state.speed < state.targetSpeed) {
+        state.speed = Math.min(state.speed + PLAYER_ACCEL * delta, state.targetSpeed);
+    } else if (state.speed > state.targetSpeed) {
+        state.speed = Math.max(state.speed - PLAYER_ACCEL * delta, state.targetSpeed);
     }
 
     // --- Movement ---
@@ -1086,6 +1591,12 @@ function animate(now) {
                 m.position.set(e.x, e.y, e.z);
                 // Rotate enemies to face player
                 m.lookAt(camera.position);
+                // Fleeing: cycle between fill and wireframe
+                if (e.fleeing) {
+                    m.material.wireframe = (Math.floor(now * 0.006) & 1) === 1;
+                } else {
+                    m.material.wireframe = false;
+                }
             }
         }
 
@@ -1155,6 +1666,42 @@ function animate(now) {
     // --- Explosions ---
     updateExplosions(delta);
 
+    // --- SRS & Targeting Overlay ---
+    camera.updateMatrixWorld();
+    drawSRS();
+    drawTargetingOverlay();
+
+    // --- Debug overlay ---
+    if (debugVisible && debugEl && combat.enemies.length > 0) {
+        const pitchDeg = (state.pitch * 180 / Math.PI).toFixed(1);
+        const yawDeg = (state.yaw * 180 / Math.PI).toFixed(1);
+        let dbg = `CAM: ${camera.position.x.toFixed(0)},${camera.position.y.toFixed(0)},${camera.position.z.toFixed(0)}\n`;
+        dbg += `PITCH:${pitchDeg}° YAW:${yawDeg}° FOV:${camera.fov}°\n`;
+        // Camera forward direction (already computed as _combatFwd)
+        _debugFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+        dbg += `FWD: ${_debugFwd.x.toFixed(2)},${_debugFwd.y.toFixed(2)},${_debugFwd.z.toFixed(2)}\n`;
+        for (let i = 0; i < combat.enemies.length; i++) {
+            const e = combat.enemies[i];
+            if (e.hp <= 0) continue;
+            const m = combat.enemyMeshes[i];
+            const dx = e.x - camera.position.x;
+            const dy = e.y - camera.position.y;
+            const dz = e.z - camera.position.z;
+            const dist3d = Math.sqrt(dx*dx + dy*dy + dz*dz);
+            const distXZ = Math.sqrt(dx*dx + dz*dz);
+            // Angle between camera forward and direction to enemy
+            const ex = dx/dist3d, ey = dy/dist3d, ez = dz/dist3d;
+            const dotFwd = _debugFwd.x*ex + _debugFwd.y*ey + _debugFwd.z*ez;
+            const viewAngle = Math.acos(Math.min(1, Math.max(-1, dotFwd))) * 180 / Math.PI;
+            const halfFov = camera.fov / 2;
+            const inFov = viewAngle < halfFov ? 'IN-FOV' : 'OUT';
+            dbg += `E${i} ${e.type[0].toUpperCase()} d=${dist3d.toFixed(0)} xz=${distXZ.toFixed(0)} y=${dy.toFixed(0)} ang=${viewAngle.toFixed(1)}° ${inFov}\n`;
+        }
+        debugEl.textContent = dbg;
+    } else if (debugEl) {
+        debugEl.textContent = '';
+    }
+
     // --- Star wrapping ---
     const positions = starfield.geometry.attributes.position.array;
     _cameraInverse.copy(camera.matrixWorld).invert();
@@ -1172,7 +1719,7 @@ function animate(now) {
         ) {
             _starPos.x = (Math.random() - 0.5) * STAR_BOUNDS;
             _starPos.y = (Math.random() - 0.5) * STAR_BOUNDS;
-            _starPos.z = -(Math.random() * STAR_BOUNDS * 0.5 + STAR_BOUNDS * 0.5);
+            _starPos.z = -(Math.random() * STAR_BOUNDS * 0.95 + 20);
             _starPos.applyMatrix4(camera.matrixWorld);
             positions[i3] = _starPos.x;
             positions[i3 + 1] = _starPos.y;
@@ -1196,6 +1743,7 @@ function startGame(diffKey, { requestLock = true } = {}) {
 
     // Reset state
     state.speed = 0;
+    state.targetSpeed = 0;
     state.speedLevel = 0;
     state.energy = MAX_ENERGY;
     state.shields = false;
@@ -1273,6 +1821,7 @@ function startDemo() {
         setSpeed(level) {
             state.speedLevel = level;
             state.speed = (level / 9) * MAX_SPEED;
+            state.targetSpeed = state.speed;
             speedEl.textContent = String(level);
             updateEngineHum(level);
         },

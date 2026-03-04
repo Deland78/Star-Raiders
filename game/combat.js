@@ -8,9 +8,9 @@ import { checkTorpedoHits, checkShotHitsPlayer } from './collision.js';
 
 // --- Enemy type definitions ---
 export const ENEMY_TYPES = {
-    fighter: { hp: 1, speed: 200, radius: 8, fireRate: 2.0, points: 50 },
-    cruiser: { hp: 2, speed: 120, radius: 14, fireRate: 3.5, points: 100 },
-    basestar: { hp: 4, speed: 60, radius: 22, fireRate: 5.0, points: 200 },
+    fighter: { hp: 3, speed: 100, radius: 12, fireRate: 2.0, points: 50, accel: 33.3 },
+    cruiser: { hp: 6, speed: 60, radius: 21, fireRate: 3.5, points: 100, accel: 6.7 },
+    basestar: { hp: 12, speed: 30, radius: 33, fireRate: 5.0, points: 200, accel: 1.1 },
 };
 
 const FIRE_RANGE = 600;
@@ -52,6 +52,8 @@ export function createEnemy(type, pos) {
         maxHp: def.hp,
         radius: def.radius,
         speed: def.speed,
+        currentSpeed: 0,
+        accel: def.accel,
         fireCooldown: def.fireRate * 0.5, // stagger initial fire
         fireRate: def.fireRate,
         points: def.points,
@@ -99,7 +101,12 @@ export function spawnEnemiesForSector(count, rng = Math.random) {
  */
 export function applyHit(enemy) {
     if (enemy.hp <= 0) return false;
+    const wasFleeing = enemy.hp <= enemy.maxHp * 0.5;
     enemy.hp -= 1;
+    // Force immediate flee when crossing 50% HP threshold
+    if (!wasFleeing && enemy.hp <= enemy.maxHp * 0.5 && enemy.hp > 0) {
+        enemy.aiTimer = 0;
+    }
     return enemy.hp <= 0;
 }
 
@@ -130,55 +137,87 @@ export function updateEnemyAI(enemy, playerPos, delta, rng = Math.random) {
     enemy.aiTimer -= delta;
 
     if (enemy.aiTimer <= 0) {
-        // Pick new movement target
-        switch (enemy.type) {
-            case 'fighter': {
-                // Erratic: random offset near player
-                enemy.aiTimer = 0.5 + rng() * 1.0;
-                const angle = rng() * Math.PI * 2;
-                const dist = 80 + rng() * 300;
-                enemy.aiTargetX = playerPos.x + Math.sin(angle) * dist;
-                enemy.aiTargetY = playerPos.y + (rng() - 0.5) * 200;
-                enemy.aiTargetZ = playerPos.z - Math.cos(angle) * dist;
-                break;
-            }
-            case 'cruiser': {
-                // Patrol: orbit around player at medium distance
-                enemy.aiTimer = 2.0 + rng() * 2.0;
-                const angle = rng() * Math.PI * 2;
-                const dist = 200 + rng() * 200;
-                enemy.aiTargetX = playerPos.x + Math.sin(angle) * dist;
-                enemy.aiTargetY = playerPos.y + (rng() - 0.5) * 100;
-                enemy.aiTargetZ = playerPos.z - Math.cos(angle) * dist;
-                break;
-            }
-            case 'basestar': {
-                // Slow drift toward player
-                enemy.aiTimer = 3.0 + rng() * 3.0;
-                const dx = playerPos.x - enemy.x;
-                const dy = playerPos.y - enemy.y;
-                const dz = playerPos.z - enemy.z;
-                enemy.aiTargetX = enemy.x + dx * 0.3;
-                enemy.aiTargetY = enemy.y + dy * 0.3;
-                enemy.aiTargetZ = enemy.z + dz * 0.3;
-                break;
+        // Turning deceleration: slow by ~30% when picking a new target
+        enemy.currentSpeed *= 0.7;
+
+        // Check if fleeing (50%+ damage taken)
+        const fleeing = enemy.hp <= enemy.maxHp * 0.5;
+        enemy.fleeing = fleeing;
+
+        if (fleeing) {
+            // Flee: move AWAY from player with evasive zigzag
+            enemy.aiTimer = 0.3 + rng() * 0.5;
+            const dx = enemy.x - playerPos.x;
+            const dz = enemy.z - playerPos.z;
+            const len = Math.sqrt(dx * dx + dz * dz) || 1;
+            const nx = dx / len;
+            const nz = dz / len;
+            const fleeDist = 400 + rng() * 400;
+            // Perpendicular offset for evasive zigzag
+            const perpX = -nz;
+            const perpZ = nx;
+            const offset = (rng() - 0.5) * 400;
+            enemy.aiTargetX = enemy.x + nx * fleeDist + perpX * offset;
+            enemy.aiTargetY = playerPos.y + (rng() - 0.5) * 100;
+            enemy.aiTargetZ = enemy.z + nz * fleeDist + perpZ * offset;
+        } else {
+            // Normal AI target selection
+            switch (enemy.type) {
+                case 'fighter': {
+                    // Erratic: random offset near player
+                    enemy.aiTimer = 0.5 + rng() * 1.0;
+                    const angle = rng() * Math.PI * 2;
+                    const dist = 80 + rng() * 300;
+                    enemy.aiTargetX = playerPos.x + Math.sin(angle) * dist;
+                    enemy.aiTargetY = playerPos.y + (rng() - 0.5) * 200;
+                    enemy.aiTargetZ = playerPos.z - Math.cos(angle) * dist;
+                    break;
+                }
+                case 'cruiser': {
+                    // Patrol: orbit around player at medium distance
+                    enemy.aiTimer = 2.0 + rng() * 2.0;
+                    const angle = rng() * Math.PI * 2;
+                    const dist = 200 + rng() * 200;
+                    enemy.aiTargetX = playerPos.x + Math.sin(angle) * dist;
+                    enemy.aiTargetY = playerPos.y + (rng() - 0.5) * 100;
+                    enemy.aiTargetZ = playerPos.z - Math.cos(angle) * dist;
+                    break;
+                }
+                case 'basestar': {
+                    // Slow drift toward player
+                    enemy.aiTimer = 3.0 + rng() * 3.0;
+                    const dx = playerPos.x - enemy.x;
+                    const dy = playerPos.y - enemy.y;
+                    const dz = playerPos.z - enemy.z;
+                    enemy.aiTargetX = enemy.x + dx * 0.3;
+                    enemy.aiTargetY = enemy.y + dy * 0.3;
+                    enemy.aiTargetZ = enemy.z + dz * 0.3;
+                    break;
+                }
             }
         }
     }
 
-    // Move toward AI target
-    const dx = enemy.aiTargetX - enemy.x;
-    const dy = enemy.aiTargetY - enemy.y;
-    const dz = enemy.aiTargetZ - enemy.z;
-    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    // Accelerate toward max speed
+    enemy.currentSpeed = Math.min(enemy.currentSpeed + enemy.accel * delta, enemy.speed);
 
-    if (dist > 1) {
-        const moveSpeed = enemy.speed * delta;
-        const factor = Math.min(moveSpeed / dist, 1);
+    // Move toward AI target (XZ only — Y tracked separately below)
+    const dx = enemy.aiTargetX - enemy.x;
+    const dz = enemy.aiTargetZ - enemy.z;
+    const distXZ = Math.sqrt(dx * dx + dz * dz);
+
+    if (distXZ > 1) {
+        const moveSpeed = enemy.currentSpeed * delta;
+        const factor = Math.min(moveSpeed / distXZ, 1);
         enemy.x += dx * factor;
-        enemy.y += dy * factor;
         enemy.z += dz * factor;
     }
+
+    // Fast Y-tracking: enemies stay near the player's altitude.
+    // This prevents Y-drift when the player flies with pitch.
+    // Use current playerPos.y (not stale aiTargetY) so tracking is immediate.
+    const yGap = playerPos.y - enemy.y;
+    enemy.y += yGap * Math.min(5.0 * delta, 1);
 }
 
 // ============================================================
