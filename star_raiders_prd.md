@@ -65,9 +65,11 @@ The game should feature four distinct difficulties: Novice, Pilot, Warrior, and 
 *   Vulnerable to Zylon attack.
 
 ### 4.3 Enemies (Zylon Fleet)
-1.  **Fighters (Fly Fighters):** Small, fast, erratic. Designed for quick, close-range attacks. Destroyed in one hit.
-2.  **Cruisers (Patrol Ships):** Saucer-shaped. Moderately fast. Tend to patrol and fire defensively when provoked. Destroyed in one hit.
-3.  **Basestars:** Massive, heavily shielded fortresses. Can only be damaged at close range. Require either multiple rapid hits or a homing torpedo (via Target Lock) to destroy.
+All enemy types have gradual acceleration (start stationary, ramp to max speed at type-specific rates). When damaged below 50% HP, enemies enter flee mode — moving away from the player with evasive zigzag maneuvers and cycling between solid and wireframe rendering.
+
+1.  **Fighters:** Small, fast, erratic. Designed for quick, close-range attacks. 3 HP, fastest acceleration (~3s to max speed). 50 points.
+2.  **Cruisers:** Medium patrol ships. Moderately fast, orbit at medium distance. 6 HP, moderate acceleration (~9s to max speed). 100 points.
+3.  **Basestars:** Massive fortresses. Slow drift toward player. 12 HP, slowest acceleration (~27s to max speed). 200 points.
 
 ## 5. User Interface (UI) & Controls
 
