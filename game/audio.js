@@ -162,6 +162,14 @@ export function stopEngineHum() {
     }
 }
 
+let muted = false;
+export function toggleMute() {
+    ensureContext();
+    muted = !muted;
+    masterGain.gain.value = muted ? 0 : 0.4;
+    return muted;
+}
+
 export function initAudio() {
     ensureContext();
 }
